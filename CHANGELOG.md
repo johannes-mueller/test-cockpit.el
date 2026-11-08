@@ -24,6 +24,8 @@ now done by other means. (Will be documented)
 * Support preselection of switches for test commands (#42)
 * Support for non persistent flags (#41)
 * More flexible switch for pytest coverage report
+* Integrate `pre-commit.el` into the dispatch transient and remember
+  pre-commit runs for `test-cockpit-repeat-test`
 
 ### Fixed
 

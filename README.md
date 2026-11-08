@@ -125,6 +125,19 @@ You can call this either using the transient UI or by the command
 `test-cockpit-dape-debug-repeat-test`.
 
 
+## Integration of pre-commit.el
+
+The package [pre-commit.el](https://github.com/johannes-mueller/pre-commit.el)
+is an emacs frontend for the well known [pre-commit](https://pre-commit.com)
+tool. It provides a transient backend to launch pre-commit runs.
+
+If `pre-commit.el` is installed on the system, the `test-cockpit-dispatch`
+transient menu includes the transient menu of `pre-commit.el` at the key
+`<S-P>`. Pre-commit commands that you run from this menu are remembered as the
+last `test-cockpit` command on the project, so you can easily repeat them by
+your key binding of `test-cockpit-repeat-test`.
+
+
 ## Status
 
 The development started more than a year ago in early 2021.  Since then I have

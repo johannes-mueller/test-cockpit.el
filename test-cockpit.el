@@ -60,6 +60,7 @@
 (require 'subr-x)
 
 (declare-function dape "dape" (config &optional skip-compile))
+(declare-function pre-commit-dispatch "pre-commit" ())
 
 (defcustom test-cockpit-fallback-test-command #'projectile-test-project
   "Fall back function for unsupported project types."
@@ -589,13 +590,83 @@ Then memorize that last test was a dape session."
                                         `("r" ,(format "repeat %s" (test-cockpit--last-test-target))
                                           test-cockpit-repeat-interactive-test))))))))
 
+;;; Optional pre-commit integration
+
+(defvar test-cockpit--pre-commit-from-test-cockpit nil
+  "Non-nil while the pre-commit menu was opened from test-cockpit.")
+
+(defvar test-cockpit--pre-commit-engine nil
+  "Engine of the project from which the pre-commit menu was opened.")
+
+(defun test-cockpit--pre-commit-available-p ()
+  "Return non-nil if the optional `pre-commit' package is available."
+  (or (fboundp 'pre-commit-dispatch)
+      (and (locate-library "pre-commit")
+           (ignore-errors (require 'pre-commit nil t))
+           (fboundp 'pre-commit-dispatch))))
+
+(defun test-cockpit--pre-commit-dispatch ()
+  "Open the pre-commit dispatch menu from test-cockpit."
+  (interactive)
+  (unless (test-cockpit--pre-commit-available-p)
+    (user-error "The pre-commit package is not available"))
+  (test-cockpit--install-pre-commit-integration)
+  (setq test-cockpit--pre-commit-engine (test-cockpit--retrieve-engine))
+  (setq test-cockpit--pre-commit-from-test-cockpit t)
+  (pre-commit-dispatch))
+
+(defun test-cockpit--clear-pre-commit-provenance ()
+  "Clear the pre-commit provenance flag after leaving its transient."
+  (when (eq transient-current-command 'pre-commit-dispatch)
+    (setq test-cockpit--pre-commit-from-test-cockpit nil)
+    (setq test-cockpit--pre-commit-engine nil)))
+
+(defun test-cockpit--pre-commit-run-command-p (command)
+  "Return non-nil if COMMAND runs the `pre-commit' `run' subcommand."
+  (let ((executable (if (boundp 'pre-commit-command)
+                        (symbol-value 'pre-commit-command)
+                      "pre-commit")))
+    (string-prefix-p
+     (concat (shell-quote-argument executable) " "
+             (shell-quote-argument "run") " ")
+     command)))
+
+(defun test-cockpit--remember-pre-commit-command (command)
+  "Remember COMMAND as the last test command of the current project."
+  (let ((engine (or test-cockpit--pre-commit-engine
+                    (test-cockpit--retrieve-engine))))
+    (oset engine last-command command)
+    (oset engine last-interactive-cmd #'test-cockpit-repeat-test)))
+
+(defun test-cockpit--pre-commit-compile-advice (orig command &rest args)
+  "Remember a pre-commit COMMAND as the last test command.
+ORIG is the original `compile' function and ARGS are its additional
+arguments."
+  (let ((remember (and test-cockpit--pre-commit-from-test-cockpit
+                       (eq transient-current-command 'pre-commit-dispatch)
+                       (test-cockpit--pre-commit-run-command-p command))))
+    (prog1 (apply orig command args)
+      (when remember
+        (test-cockpit--remember-pre-commit-command command)))))
+
+(defun test-cockpit--install-pre-commit-integration ()
+  "Install the advice used by the optional `pre-commit' integration."
+  (unless (advice-member-p #'test-cockpit--pre-commit-compile-advice 'compile)
+    (advice-add 'compile :around #'test-cockpit--pre-commit-compile-advice))
+  (add-hook 'transient-exit-hook #'test-cockpit--clear-pre-commit-provenance))
+
+(defun test-cockpit--pre-commit-suffix ()
+  "Return the transient suffix for the optional `pre-commit' integration."
+  (when (test-cockpit--pre-commit-available-p)
+    ["Pre-commit" ("P" "pre-commit" test-cockpit--pre-commit-dispatch :inapt-if pre-commit--no-hooks-p)]))
+
 (defun test-cockpit--main-suffix ()
   "Setup the main menu common for all projects for testing and actions."
-  (let ((action-suffix (vconcat (test-cockpit--test-action-suffix)
-                                (test-cockpit--transient-suffix-for-repeat))))
-    (if-let* ((custom-actions-suffix (test-cockpit--custom-actions)))
-        `[,action-suffix ,custom-actions-suffix]
-     `[,action-suffix])))
+  (vconcat (remove nil
+                   (list (vconcat (test-cockpit--test-action-suffix)
+                                  (test-cockpit--transient-suffix-for-repeat))
+                         (test-cockpit--pre-commit-suffix)
+                         (test-cockpit--custom-actions)))))
 
 (defun test-cockpit--strip-project-root (path)
   "Strip the project root path from a given PATH."
@@ -623,6 +694,7 @@ Then memorize that last test was a dape session."
     ('test-cockpit-test-project "project")
     ('test-cockpit-test-module (format "module: %s" (test-cockpit--strip-project-root (test-cockpit--last-module-string))))
     ('test-cockpit-test-function (format "function: %s" (test-cockpit--strip-project-root (test-cockpit--last-function-string))))
+    ('test-cockpit-repeat-test "pre-commit")
     (_ "")))
 
 

@@ -979,4 +979,153 @@
       (should (equal (test-cockpit--last-switches) '("--some-switch"))))))
 
 
+;;; pre-commit integration
+
+(test-cockpit--install-pre-commit-integration)
+
+(defmacro pre-commit-compile-fixture (&rest body)
+  "Mock the external parts of `compile' and evaluate BODY."
+  (declare (indent 0))
+  `(mocker-let ((save-some-buffers (&rest args)
+                                   ((:input-matcher #'always
+                                     :output nil)))
+                (compilation-start (cmd &optional comint)
+                                   ((:input-matcher #'always
+                                     :output nil))))
+     ,@body))
+
+(defvar pre-commit-command)
+
+(ert-deftest test-pre-commit-run-command-recognized ()
+  (should (test-cockpit--pre-commit-run-command-p
+           "pre-commit run --color=always"))
+  (should (test-cockpit--pre-commit-run-command-p
+           "pre-commit run black --color=always"))
+  (should-not (test-cockpit--pre-commit-run-command-p
+               "pre-commit autoupdate --color=always"))
+  (should-not (test-cockpit--pre-commit-run-command-p
+               "pre-commit validate-config --color=always")))
+
+(ert-deftest test-pre-commit-run-command-recognized-with-custom-executable ()
+  (let ((pre-commit-command "bin/pre-commit"))
+    (should (test-cockpit--pre-commit-run-command-p
+             "bin/pre-commit run --color=always"))
+    (should-not (test-cockpit--pre-commit-run-command-p
+                 "pre-commit run --color=always"))))
+
+(ert-deftest test-pre-commit-dispatch-sets-provenance ()
+  (project-fixture-mock "foo"
+    (let ((test-cockpit--pre-commit-from-test-cockpit nil)
+          (test-cockpit--pre-commit-engine nil))
+      (mocker-let ((test-cockpit--pre-commit-available-p () ((:output t)))
+                   (test-cockpit--install-pre-commit-integration () ((:output nil)))
+                   (pre-commit-dispatch () ((:output nil))))
+        (test-cockpit--pre-commit-dispatch)
+        (should test-cockpit--pre-commit-from-test-cockpit)
+        (should (eq test-cockpit--pre-commit-engine
+                    (test-cockpit--retrieve-engine)))))))
+
+(ert-deftest test-pre-commit-dispatch-errors-when-unavailable ()
+  (mocker-let ((test-cockpit--pre-commit-available-p () ((:output nil))))
+    (should-error (test-cockpit--pre-commit-dispatch) :type 'user-error)))
+
+(ert-deftest test-pre-commit-provenance-cleared-after-pre-commit-transient ()
+  (let ((test-cockpit--pre-commit-from-test-cockpit t)
+        (test-cockpit--pre-commit-engine 'some-engine)
+        (transient-current-command 'pre-commit-dispatch))
+    (test-cockpit--clear-pre-commit-provenance)
+    (should-not test-cockpit--pre-commit-from-test-cockpit)
+    (should-not test-cockpit--pre-commit-engine)))
+
+(ert-deftest test-pre-commit-provenance-kept-after-other-transient ()
+  (let ((test-cockpit--pre-commit-from-test-cockpit t)
+        (transient-current-command 'test-cockpit-prefix))
+    (test-cockpit--clear-pre-commit-provenance)
+    (should test-cockpit--pre-commit-from-test-cockpit)))
+
+(ert-deftest test-pre-commit-run-recorded-from-test-cockpit ()
+  (project-fixture-mock "foo"
+    (let ((test-cockpit--pre-commit-from-test-cockpit t)
+          (transient-current-command 'pre-commit-dispatch))
+      (pre-commit-compile-fixture
+        (compile "pre-commit run --color=always --all-files")))
+    (should (equal (oref (test-cockpit--retrieve-engine) last-command)
+                   "pre-commit run --color=always --all-files"))
+    (should (eq (test-cockpit--last-interactive-test-command)
+                'test-cockpit-repeat-test))))
+
+(ert-deftest test-pre-commit-run-recorded-on-invoking-project ()
+  (project-fixture-mock "foo"
+    (let ((invoking-engine (test-cockpit--retrieve-engine)))
+      (mocker-let ((projectile-project-root
+                    (&optional dir)
+                    ((:input-matcher (lambda (_dir) t)
+                                     :output "other-project"))))
+        (let ((test-cockpit--pre-commit-from-test-cockpit t)
+              (test-cockpit--pre-commit-engine invoking-engine)
+              (transient-current-command 'pre-commit-dispatch))
+          (pre-commit-compile-fixture
+            (compile "pre-commit run --color=always")))
+        (should (equal (oref invoking-engine last-command)
+                       "pre-commit run --color=always"))
+        (should-not (oref (test-cockpit--retrieve-engine) last-command))))))
+
+(ert-deftest test-pre-commit-run-not-recorded-outside-test-cockpit ()
+  (project-fixture-mock "foo"
+    (let ((test-cockpit--pre-commit-from-test-cockpit nil)
+          (transient-current-command 'pre-commit-dispatch))
+      (pre-commit-compile-fixture
+        (compile "pre-commit run --color=always --all-files")))
+    (should-not (oref (test-cockpit--retrieve-engine) last-command))))
+
+(ert-deftest test-pre-commit-run-not-recorded-outside-pre-commit-transient ()
+  (project-fixture-mock "foo"
+    (let ((test-cockpit--pre-commit-from-test-cockpit t)
+          (transient-current-command nil))
+      (pre-commit-compile-fixture
+        (compile "pre-commit run --color=always --all-files")))
+    (should-not (oref (test-cockpit--retrieve-engine) last-command))))
+
+(ert-deftest test-pre-commit-maintenance-command-not-recorded ()
+  (project-fixture-mock "foo"
+    (let ((test-cockpit--pre-commit-from-test-cockpit t)
+          (transient-current-command 'pre-commit-dispatch))
+      (pre-commit-compile-fixture
+        (compile "pre-commit autoupdate --color=always")))
+    (should-not (oref (test-cockpit--retrieve-engine) last-command))))
+
+(ert-deftest test-repeat-test-after-pre-commit ()
+  (project-fixture-mock "foo"
+    (let ((test-cockpit--pre-commit-from-test-cockpit t)
+          (transient-current-command 'pre-commit-dispatch))
+      (pre-commit-compile-fixture
+        (compile "pre-commit run --color=always --all-files")))
+    (mocker-let ((compile (command)
+                          ((:input '("pre-commit run --color=always --all-files")
+                            :output 'success))))
+      (test-cockpit-repeat-test))))
+
+(ert-deftest test-main-suffix--pre-commit-available ()
+  (project-fixture "foo"
+    (mocker-let ((test-cockpit--current-module-string () ((:output nil)))
+                 (test-cockpit--current-function-string () ((:output nil)))
+                 (test-cockpit--last-module-string () ((:output nil)))
+                 (test-cockpit--last-function-string () ((:output nil)))
+                 (test-cockpit--pre-commit-available-p () ((:output t))))
+      (should (equal (test-cockpit--main-suffix)
+                     [["Run tests"
+                       ("p" "project" test-cockpit-test-project)
+                       ("c" "custom" test-cockpit-custom-test-command)]
+                      ["Pre-commit"
+                       ("P" "pre-commit"
+                        test-cockpit--pre-commit-dispatch
+                        :inapt-if pre-commit--no-hooks-p)]])))))
+
+(ert-deftest test-last-test-target-pre-commit ()
+  (project-fixture-mock "foo"
+    (oset (test-cockpit--retrieve-engine) last-interactive-cmd
+          'test-cockpit-repeat-test)
+    (should (equal (test-cockpit--last-test-target) "pre-commit"))))
+
+
 ;;; test-cockpit.el-test.el ends here
